@@ -88,7 +88,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.io.IOException;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutorCompletionService;
@@ -127,17 +127,19 @@ public class NXRFrame extends JFrame
         /**
          * The first {@code batchSize} questions with no label after server
          * id {@code afterId} (null: from the first), each with its local
-         * images found. Blocks; called off the EDT.
+         * images found and its transcription read. Blocks; called off the
+         * EDT.
+         *
+         * @throws SQLException if the transcriptions can't be read
          */
-        Loaded load( int batchSize, Integer afterId ) throws ServerException ;
+        Loaded load( int batchSize, Integer afterId )
+                throws ServerException, SQLException ;
 
         /**
-         * The classifier's result for {@code item} (which has images): its
-         * label, or null with the reason. Blocks; called off the EDT.
-         *
-         * @throws IOException if the question's images can't be read
+         * The classifier's result for {@code item} (which is transcribed):
+         * its label, or null with the reason. Blocks; called off the EDT.
          */
-        NXRResult classify( NXRItem item ) throws IOException ;
+        NXRResult classify( NXRItem item ) ;
 
         /**
          * Save {@code updates} on the server; a request that fails refuses
@@ -257,7 +259,8 @@ public class NXRFrame extends JFrame
                     Map.entry( NXRStatus.UNDECIDED,  new Color( 0xFFE6CC ) ),
                     Map.entry( NXRStatus.ASKING_AI,  new Color( 0xEDE3F5 ) ),
                     Map.entry( NXRStatus.AI_LABELLED, new Color( 0xE3ECF9 ) ),
-                    Map.entry( NXRStatus.NO_IMAGES,  new Color( 0xEEEEEE ) ),
+                    Map.entry( NXRStatus.NOT_TRANSCRIBED,
+                               new Color( 0xEEEEEE ) ),
                     Map.entry( NXRStatus.FAILED,     new Color( 0xF9E6E8 ) ),
                     Map.entry( NXRStatus.DECIDED,    new Color( 0xF6E0EA ) ),
                     Map.entry( NXRStatus.SAVING,     new Color( 0xE8E3F2 ) ),
@@ -270,12 +273,15 @@ public class NXRFrame extends JFrame
     /** Which rows the table shows. */
     private enum Show {
 
-        ALL      ( "All questions",   r -> true ),
-        UNDECIDED( "Undecided",       r -> r.status == NXRStatus.UNDECIDED ),
-        UNSAVED  ( "Unsaved",         Row::isSavable ),
-        PROBLEMS ( "Failed / errors", r -> r.status == NXRStatus.FAILED
-                                           || r.status == NXRStatus.ERROR
-                                           || r.status == NXRStatus.NO_IMAGES ) ;
+        ALL          ( "All questions",   r -> true ),
+        UNDECIDED    ( "Undecided",
+                       r -> r.status == NXRStatus.UNDECIDED ),
+        UNSAVED      ( "Unsaved",         Row::isSavable ),
+        UNTRANSCRIBED( "Not transcribed",
+                       r -> r.status == NXRStatus.NOT_TRANSCRIBED ),
+        PROBLEMS     ( "Failed / errors",
+                       r -> r.status == NXRStatus.FAILED
+                            || r.status == NXRStatus.ERROR ) ;
 
         final String         label ;
         final Predicate<Row> test ;
@@ -1058,14 +1064,14 @@ public class NXRFrame extends JFrame
     }
 
     /**
-     * Run the classifier off the EDT on those of {@code rows} with images,
+     * Run the classifier off the EDT on those of {@code rows} transcribed,
      * several at once on {@link #classifyPool}, showing each label as it
      * comes (in the order they finish), then run {@code after}. A label
      * the user chose stays.
      */
     private void classify( List<Row> rows, Runnable after ) {
 
-        List<Row> todo = rows.stream().filter( r -> r.item.hasImages() )
+        List<Row> todo = rows.stream().filter( r -> r.item.isTranscribed() )
                              .toList() ;
 
         classifying = true ;
@@ -1168,7 +1174,7 @@ public class NXRFrame extends JFrame
     /** The selected rows the classifier may be run on again. */
     private List<Row> reclassifiable() {
         return selectedRows().stream()
-                             .filter( r -> r.item.hasImages()
+                             .filter( r -> r.item.isTranscribed()
                                            && r.status != NXRStatus.SAVING
                                            && r.status != NXRStatus.SAVED
                                            && r.status != NXRStatus.ASKING_AI )
@@ -1870,12 +1876,12 @@ public class NXRFrame extends JFrame
 
         logErrors( model.rows() ) ;
         log.info( "[unattended] Batch {} saved: {} saved ({} earlier), {} " +
-                  "undecided, {} failed, {} errors, {} without images; {} " +
+                  "undecided, {} failed, {} errors, {} not transcribed; {} " +
                   "await a label", batch(), saved, savedEarlier,
                   model.count( NXRStatus.UNDECIDED ),
                   model.count( NXRStatus.FAILED ),
                   model.count( NXRStatus.ERROR ),
-                  model.count( NXRStatus.NO_IMAGES ), pending ) ;
+                  model.count( NXRStatus.NOT_TRANSCRIBED ), pending ) ;
 
         if( pending == 0 ) endUnattended( "no questions await a label" ) ;
         else if( asked >= allowance() ) {
@@ -2046,7 +2052,7 @@ public class NXRFrame extends JFrame
         String text = String.format(
                 "%d loaded · %d classified · %d undecided · %d by the AI · " +
                 "%d decided · %d saved · %d failed · %d errors · " +
-                "%d without images",
+                "%d not transcribed",
                 model.getRowCount(),
                 model.count( NXRStatus.CLASSIFIED ),
                 model.count( NXRStatus.UNDECIDED ),
@@ -2055,7 +2061,7 @@ public class NXRFrame extends JFrame
                 model.count( NXRStatus.SAVED ),
                 model.count( NXRStatus.FAILED ),
                 model.count( NXRStatus.ERROR ),
-                model.count( NXRStatus.NO_IMAGES ) ) ;
+                model.count( NXRStatus.NOT_TRANSCRIBED ) ) ;
         if( pending >= 0 ) {
             text += " · " + pending + " awaiting a label on the server" ;
         }

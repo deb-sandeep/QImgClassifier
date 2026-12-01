@@ -75,6 +75,22 @@ public final class ConfigProperties {
         return value( key, false ) ;
     }
 
+    /**
+     * The system property {@code key}, else the environment variable
+     * {@code env}: for secrets kept out of the properties file, which is in
+     * git.
+     */
+    public String secret( String key, String env ) {
+
+        String v = System.getProperty( key ) ;
+        if( v == null || v.isBlank() ) v = System.getenv( env ) ;
+        if( v == null || v.isBlank() ) {
+            throw invalid( key, "set " + env + " in the environment " +
+                                "(or -D" + key + ")" ) ;
+        }
+        return v ;
+    }
+
     /** {@code true} or {@code false}, case-insensitive. */
     public boolean bool( String key ) {
 

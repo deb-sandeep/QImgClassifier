@@ -15,6 +15,7 @@ import com.sandy.sconsole.qimgtools.apps.nxrclassifier.server.NXRServerClient;
 import com.sandy.sconsole.qimgtools.apps.nxrclassifier.ui.NXRFrame;
 import com.sandy.sconsole.qimgtools.apps.nxrclassifier.util.NXRConfig;
 import com.sandy.sconsole.qimgtools.apps.nxrclassifier.workspace.NXRAuditLog;
+import com.sandy.sconsole.qimgtools.core.db.TranscriptionStore;
 import com.sandy.sconsole.qimgtools.core.model.ProcessingState;
 import com.sandy.sconsole.qimgtools.core.model.QTask;
 import com.sandy.sconsole.qimgtools.core.model.RateLimitNotice;
@@ -23,8 +24,7 @@ import com.sandy.sconsole.qimgtools.core.scheduler.TaskScheduler;
 import com.sandy.sconsole.qimgtools.core.server.PendingResult;
 import com.sandy.sconsole.qimgtools.core.server.SConsoleServer;
 import com.sandy.sconsole.qimgtools.core.server.SConsoleServer.ServerException;
-import com.sandy.sconsole.qimgtools.core.util.FileHelper;
-import com.sandy.sconsole.qimgtools.core.util.ImageCollator;
+import com.sandy.sconsole.qimgtools.core.server.ServerQuestion;
 import com.sandy.sconsole.qimgtools.core.util.ModelNames;
 import com.sandy.sconsole.qimgtools.core.workspace.TranscriptStore;
 import com.sandy.sconsole.qimgtools.core.workspace.UnattendedLoads;
@@ -37,15 +37,15 @@ import lombok.extern.slf4j.Slf4j;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import java.io.File;
-import java.io.IOException;
+import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Predicate;
 
 /**
  * Entry point and controller of the NXR classifier: labels the questions on
@@ -53,11 +53,14 @@ import java.util.function.Predicate;
  * the labels on the server.
  * <p>
  * Load fetches the next questions with no label after the frame's cursor
- * ({@code GET /Master/Question/NXR/Pending}); each question's images are
- * found in the local question bank ({@link QuestionLocator}), stacked into
- * one ({@link ImageCollator}) and given, with the question's subject,
- * type and topic, to the local {@link com.sandy.sconsole.nxr.NXRClassifier}
- * (which shares this class's name). Its label is taken as it is. The
+ * ({@code GET /Master/Question/NXR/Pending}), finds each question's images
+ * in the local question bank ({@link QuestionLocator}), to show and to send
+ * to the AI, and reads their transcriptions from the local database
+ * ({@link TranscriptionStore}). Each transcription is given, with the
+ * question's subject, type and topic, to the local
+ * {@link com.sandy.sconsole.nxr.NXRClassifier} (which shares this class's
+ * name); a question with none is not classified. Its label is taken as it
+ * is. The
  * questions it leaves undecided may be sent to an AI model (the
  * {@link NXROutcomes#ROOT} root of {@code nxrclassifier.ai.json}, through
  * an {@link AIHub} taking them in order), whose label is taken as it is too;
@@ -69,16 +72,12 @@ import java.util.function.Predicate;
 @Slf4j
 public class NXRClassifier implements NXRFrame.Controller {
 
-    /** True for an LCT group's context image, left out of what is sent. */
-    private static final Predicate<File> CONTEXT = f -> FileHelper
-            .baseQuestionId( FileHelper.extractQuestionId( f ) )
-            .endsWith( "_Ctx" ) ;
-
-    private final NXRConfig       config ;
-    private final NXRServerClient server ;
-    private final QuestionLocator locator ;
-    private final NXRAuditLog     audit ;
-    private final NXRFrame        listener ;
+    private final NXRConfig          config ;
+    private final NXRServerClient    server ;
+    private final QuestionLocator    locator ;
+    private final TranscriptionStore transcriptions ;
+    private final NXRAuditLog        audit ;
+    private final NXRFrame           listener ;
 
     /** The local classifier; thread-safe. */
     private final com.sandy.sconsole.nxr.NXRClassifier classifier ;
@@ -102,6 +101,10 @@ public class NXRClassifier implements NXRFrame.Controller {
         this.listener   = frame ;
         this.locator    = new QuestionLocator( config.getQBankDir() ) ;
         this.audit      = new NXRAuditLog( config.getAuditFile() ) ;
+
+        this.transcriptions = new TranscriptionStore(
+                config.getDbHost(), config.getDbPort(), config.getDbName(),
+                config.getDbUser(), config.getDbPassword() ) ;
 
         AIHub hub = AIHub.create( config.getAi(), new AIHub.Options(
                 config.getRequestHistoryFile(), RoutingPolicy.inOrder(),
@@ -138,8 +141,7 @@ public class NXRClassifier implements NXRFrame.Controller {
         com.sandy.sconsole.nxr.NXRClassifier classifier ;
         try {
             classifier = com.sandy.sconsole.nxr.NXRClassifier.load(
-                    config.getModelFile().toPath(),
-                    config.getTesseractBin().toPath() ) ;
+                    config.getModelFile().toPath() ) ;
         }
         catch( NXRException e ) {
             fail( "NXR classifier", "Could not load the classifier:\n" +
@@ -183,40 +185,60 @@ public class NXRClassifier implements NXRFrame.Controller {
 
     @Override
     public NXRFrame.Loaded load( int batchSize, Integer afterId )
-            throws ServerException {
+            throws ServerException, SQLException {
 
-        PendingResult r = server.pending( Math.max( 1, Math.min(
+        PendingResult        r     = server.pending( Math.max( 1, Math.min(
                 batchSize, NXRServerClient.MAX_BATCH ) ), afterId ) ;
-        List<NXRItem> items = r.getQuestions().stream()
-                               .map( locator::locate )
-                               .map( NXRItem::of )
-                               .toList() ;
+        List<ServerQuestion> qs    = r.getQuestions() ;
+        Map<Integer,String>  texts = transcriptions.read(
+                qs.stream().map( ServerQuestion::getId ).toList() ) ;
 
-        log.info( "Loaded {} questions, {} await a label", items.size(),
+        List<NXRItem> items = new ArrayList<>() ;
+        for( ServerQuestion q : qs ) {
+            String text = texts.get( q.getId() ) ;
+            String why  = TranscriptionStore.missing( q, text ) ;
+
+            items.add( NXRItem.of( locator.locate( q ),
+                                   why == null ? text : null, why ) ) ;
+        }
+
+        log.info( "Loaded {} questions ({} not transcribed), {} await a " +
+                  "label", items.size(),
+                  items.stream().filter( i -> !i.isTranscribed() ).count(),
                   r.getTotalResults() ) ;
         return new NXRFrame.Loaded( items, r.getTotalResults() ) ;
     }
 
     /**
-     * The classifier's result for {@code item}: its own images stacked into
-     * one (an LCT group's shared context left out, as the classifier asks),
-     * with its subject, type and server topic.
+     * The classifier's result for {@code item}: its transcription (an LCT
+     * question's passage is not read), with its subject, type and server
+     * topic.
      */
     @Override
-    public NXRResult classify( NXRItem item ) throws IOException {
+    public NXRResult classify( NXRItem item ) {
 
-        List<File> own = item.task().getImgFiles().stream()
-                             .filter( CONTEXT.negate() )
-                             .toList() ;
-        NXRResult  r   = classifier.classify(
-                ImageCollator.collate( own ),
-                item.task().getSubject().getCode(),
+        NXRResult r = classifier.classify(
+                item.transcription(), subject( item.question() ),
                 item.question().getProblemType(),
                 item.question().getTopicId() ) ;
 
         log.debug( "{}: {} {} {} - {}", item, r.value(), r.confidence(),
                    r.method(), r.reason() ) ;
         return r ;
+    }
+
+    /**
+     * The subject code ("P", "C", "M") of {@code q}: the letter after the
+     * source in its question id ({@code JA-2024://P/SCA/4}), as the model was
+     * trained; "?" if it has none.
+     */
+    private static String subject( ServerQuestion q ) {
+
+        String id = q.getQuestionId() ;
+        int    at = id == null ? -1 : id.indexOf( "://" ) ;
+
+        return at < 0 || at + 3 >= id.length() ? "?"
+                                               : id.substring( at + 3, at + 4 ) ;
     }
 
     /**

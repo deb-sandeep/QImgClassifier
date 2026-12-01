@@ -2,21 +2,20 @@ package com.sandy.sconsole.nxr;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 /**
- * The Chemistry patterns of spec §4.6, as the trainer ({@code train.py}:
+ * The Chemistry patterns, as the trainer ({@code train.py}:
  * {@code chem_pattern}, {@code chem_decide}) has them: the boost of N for a
  * stem with a measured value, and the patterns that label a Chemistry
- * question the model leaves below its threshold. Their regexes are the
- * model file's {@code chemistryPatterns}, and {@link #check} proves the two
- * agree with the model file's {@code chemistryPatternGolden}.
+ * question the model leaves below its threshold. They read the parsed
+ * question's plain stem and options. Their regexes are the model file's
+ * {@code chemistryPatterns}, and {@link #check} proves the two agree with
+ * the model file's {@code chemistryPatternGolden}.
  */
 final class ChemistryPatterns {
 
@@ -30,8 +29,7 @@ final class ChemistryPatterns {
             "countStem", "measuredOption", "compareStem", "arrow",
             "asksProduct", "setOption", "scenarioStem" ) ;
 
-    private final Normaliser          normaliser ;
-    private final Pattern             marker ;
+    private final Preprocessor        pre ;
     private final Map<String,Pattern> re = new HashMap<>() ;
 
     /** Multiplies the odds of N for a stem with a measured value. */
@@ -40,12 +38,9 @@ final class ChemistryPatterns {
     /** A scenario stem is X when p(N) and p(R) are both below this. */
     private final double scenarioMax ;
 
-    ChemistryPatterns( JsonNode model, Normaliser normaliser )
-            throws NXRException {
+    ChemistryPatterns( JsonNode model, Preprocessor pre ) throws NXRException {
 
-        this.normaliser = normaliser ;
-        this.marker     = Normaliser.pattern(
-                ModelFile.node( model, "tokeniser" ), "optionMarker" ) ;
+        this.pre             = pre ;
         this.numericStemOdds = ModelFile.number( model,
                                                  "chemistryNumericStemOdds" ) ;
         this.scenarioMax     = ModelFile.number( model,
@@ -53,22 +48,14 @@ final class ChemistryPatterns {
 
         JsonNode node = ModelFile.node( model, "chemistryPatterns" ) ;
         for( String key : KEYS ) {
-            try {
-                // Unicode classes, as Python's re has for str patterns
-                re.put( key, Pattern.compile( ModelFile.text( node, key ),
-                                    Pattern.UNICODE_CHARACTER_CLASS ) ) ;
-            }
-            catch( PatternSyntaxException e ) {
-                throw new NXRException( "Bad regex at chemistryPatterns." +
-                                        key + ": " + e.getMessage(), e ) ;
-            }
+            re.put( key, Preprocessor.pattern( node, key, 0 ) ) ;
         }
     }
 
     /**
-     * Run each golden case (cleaned text; the pattern the trainer found, or
-     * null; whether its stem is numeric and a scenario; whether it asks for
-     * a comparison) and fail on the first that differs.
+     * Run each golden case (a transcription; the pattern the trainer found,
+     * or null; whether its stem is numeric and a scenario; whether it asks
+     * for a comparison) and fail on the first that differs.
      */
     void check( JsonNode golden ) throws NXRException {
 
@@ -79,7 +66,8 @@ final class ChemistryPatterns {
         for( int i = 0 ; i < golden.size() ; i++ ) {
             JsonNode g    = golden.get( i ) ;
             JsonNode want = g.get( "rule" ) ;
-            String[] got  = match( ModelFile.text( g, "text" ) ) ;
+            Parsed   q    = pre.parse( ModelFile.text( g, "content" ) ) ;
+            String[] got  = match( q ) ;
             String   w    = want == null || want.isNull() ? null
                                                           : want.asText() ;
             String   r    = got == null ? null : got[1] ;
@@ -89,15 +77,12 @@ final class ChemistryPatterns {
                                         i + " gives " + r + ", the " +
                                         "trainer " + w ) ;
             }
-
-            String stem = stemOptions( ModelFile.text( g, "text" ),
-                                       new ArrayList<>() ) ;
-            if( find( "measuredOption", stem ) !=
+            if( find( "measuredOption", q.stem() ) !=
                 ModelFile.node( g, "numericStem" ).asBoolean()
-                || find( "scenarioStem", stem ) !=
+                || find( "scenarioStem", q.stem() ) !=
                    ModelFile.node( g, "scenarioStem" ).asBoolean()
-                || compare( ModelFile.text( g, "text" ) ) !=
-                   ModelFile.node( g, "compare" ).asBoolean() ) {
+                || compare( q ) != ModelFile.node( g, "compare" )
+                                            .asBoolean() ) {
                 throw new NXRException( "Chemistry pattern golden case " +
                                         i + " reads its stem otherwise " +
                                         "than the trainer" ) ;
@@ -105,21 +90,18 @@ final class ChemistryPatterns {
         }
     }
 
-    /**
-     * The first pattern cleaned {@code text} matches, as {label, rule};
-     * null if none does.
-     */
-    String[] match( String text ) {
+    /** The first pattern {@code q} matches, as {label, rule}; null if none. */
+    String[] match( Parsed q ) {
 
-        List<String> opts = new ArrayList<>() ;
-        String       stem = stemOptions( text, opts ) ;
+        List<String> opts = q.options() ;
+        String       stem = q.stem() ;
         int          n    = opts.size() ;
         int          num  = 0 ;
         int          meas = 0 ;
         int          sets = 0 ;
 
         for( String o : opts ) {
-            if( numeric( o ) ) {
+            if( pre.numeric( o ) ) {
                 num++ ;
                 if( find( "measuredOption", o ) ) meas++ ;
             }
@@ -133,11 +115,10 @@ final class ChemistryPatterns {
         if( sets >= 2 ) {
             return new String[] { "X", OPTION_SETS_X } ;
         }
-        boolean nonNumeric = n >= 3 && 4 * num <= n ;
-        if( nonNumeric && find( "compareStem", stem ) ) {
+        if( compare( q ) ) {
             return new String[] { "X", COMPARE_X } ;
         }
-        if( nonNumeric && count( "arrow", stem ) >= 2
+        if( n >= 3 && 4 * num <= n && count( "arrow", stem ) >= 2
             && find( "asksProduct", stem ) ) {
             return new String[] { "X", CHAIN_X } ;
         }
@@ -145,31 +126,27 @@ final class ChemistryPatterns {
     }
 
     /**
-     * True if cleaned {@code text} asks for a comparison: three or more
-     * options, at most a quarter of them numeric, and a comparing stem. Such
-     * a question is X even when the model is sure of R.
+     * True if {@code q} asks for a comparison: three or more options, at
+     * most a quarter of them numeric, and a comparing stem. Such a question
+     * is X even when the model is sure of R.
      */
-    boolean compare( String text ) {
+    boolean compare( Parsed q ) {
 
-        List<String> opts = new ArrayList<>() ;
-        String       stem = stemOptions( text, opts ) ;
-        int          num  = 0 ;
+        List<String> opts = q.options() ;
+        long         num  = opts.stream().filter( pre::numeric ).count() ;
 
-        for( String o : opts ) if( numeric( o ) ) num++ ;
         return opts.size() >= 3 && 4 * num <= opts.size()
-               && find( "compareStem", stem ) ;
+               && find( "compareStem", q.stem() ) ;
     }
 
     /**
-     * Boost N in the probabilities {@code p} of cleaned {@code text} if its
-     * stem shows a measured value: the odds of N, at index {@code n}, are
-     * multiplied by {@code chemistryNumericStemOdds} and {@code p}
-     * renormalised.
+     * Boost N in the probabilities {@code p} of {@code q} if its stem shows
+     * a measured value: the odds of N, at index {@code n}, are multiplied
+     * by {@code chemistryNumericStemOdds} and {@code p} renormalised.
      */
-    void boost( String text, double[] p, int n ) {
+    void boost( Parsed q, double[] p, int n ) {
 
-        String stem = stemOptions( text, new ArrayList<>() ) ;
-        if( !find( "measuredOption", stem ) ) return ;
+        if( !find( "measuredOption", q.stem() ) ) return ;
 
         double sum = 0 ;
         p[n] *= numericStemOdds ;
@@ -178,45 +155,13 @@ final class ChemistryPatterns {
     }
 
     /**
-     * True if cleaned {@code text} is a scenario the model doesn't see as
-     * numeric or recall: its stem sets up a situation, and {@code pN} and
-     * {@code pR} are both below {@code chemistryScenarioMax}.
+     * True if {@code q} is a scenario the model doesn't see as numeric or
+     * recall: its stem sets up a situation, and {@code pN} and {@code pR}
+     * are both below {@code chemistryScenarioMax}.
      */
-    boolean scenario( String text, double pN, double pR ) {
-        String stem = stemOptions( text, new ArrayList<>() ) ;
+    boolean scenario( Parsed q, double pN, double pR ) {
         return pN < scenarioMax && pR < scenarioMax
-               && find( "scenarioStem", stem ) ;
-    }
-
-    /**
-     * The text before the first option marker; the options (the text after
-     * each marker, up to the next) go to {@code opts}. With fewer than two
-     * markers, the whole text and no options.
-     */
-    private String stemOptions( String text, List<String> opts ) {
-
-        List<int[]> marks = new ArrayList<>() ;
-        Matcher     m     = marker.matcher( text ) ;
-
-        while( m.find() ) marks.add( new int[] { m.start(), m.end() } ) ;
-        if( marks.size() < 2 ) return text ;
-
-        for( int i = 0 ; i < marks.size() ; i++ ) {
-            int end = i + 1 < marks.size() ? marks.get( i + 1 )[0]
-                                           : text.length() ;
-            opts.add( text.substring( marks.get( i )[1], end ) ) ;
-        }
-        return text.substring( 0, marks.get( 0 )[0] ) ;
-    }
-
-    /** True if at least half of {@code option}'s tokens are numbers. */
-    private boolean numeric( String option ) {
-
-        List<String> ot  = normaliser.tokens( option ) ;
-        long         num = ot.stream()
-                             .filter( normaliser.numberToken()::equals )
-                             .count() ;
-        return !ot.isEmpty() && 2 * num >= ot.size() ;
+               && find( "scenarioStem", q.stem() ) ;
     }
 
     private boolean find( String key, String text ) {

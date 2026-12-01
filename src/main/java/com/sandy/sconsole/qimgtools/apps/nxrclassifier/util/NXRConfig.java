@@ -29,7 +29,6 @@ public final class NXRConfig {
     public static final String RESOURCE =
             "/apps/nxrclassifier/nxrclassifier.properties" ;
 
-    /** Location of the app's AI config, unless {@code -Dai.app.config}. */
     /** The most questions classified at once. */
     public static final int MAX_CLASSIFY_THREADS = 16 ;
 
@@ -60,14 +59,24 @@ public final class NXRConfig {
     /** The classifier's trained model (JSON). */
     private final File modelFile ;
 
-    /** The tesseract executable the classifier runs for OCR. */
-    private final File tesseractBin ;
-
     /** Questions classified at once (1-{@value #MAX_CLASSIFY_THREADS}). */
     private final int classifyThreads ;
 
     /** Request times of the current UTC day, behind the per-day limits. */
     private final File requestHistoryFile ;
+
+    /**
+     * The local {@code sconsolenxt} database the questions' transcriptions
+     * are read from: host, user and password from {@code DB_HOST},
+     * {@code DB_USER} and {@code DB_PASSWORD} (or the system properties
+     * {@code db.host}, {@code db.user} and {@code db.password}), as the
+     * tagger has them.
+     */
+    private final String dbHost ;
+    private final int    dbPort ;
+    private final String dbName ;
+    private final String dbUser ;
+    private final String dbPassword ;
 
     /** One row per AI attempt with its token counts. */
     private final File usageLogFile ;
@@ -89,7 +98,6 @@ public final class NXRConfig {
         auditFile    = props.workspacePath( "nxr.audit.file" ) ;
         batchSize    = props.wholeNumber( "nxr.batch.size", 1, MAX_BATCH ) ;
         modelFile    = props.path( "nxr.model.file" ) ;
-        tesseractBin = props.path( "nxr.tesseract.bin" ) ;
 
         classifyThreads = props.wholeNumber( "nxr.classify.threads", 1,
                                              MAX_CLASSIFY_THREADS ) ;
@@ -97,6 +105,12 @@ public final class NXRConfig {
         requestHistoryFile = props.workspacePath( "request.history.file" ) ;
         unattendedFile     = props.workspacePath( "unattended.file" ) ;
         usageLogFile       = props.workspacePath( "usage.log.file" ) ;
+
+        dbHost     = props.secret( "db.host", "DB_HOST" ) ;
+        dbPort     = props.wholeNumber( "db.port", 1, 65535 ) ;
+        dbName     = props.str( "db.name" ) ;
+        dbUser     = props.secret( "db.user", "DB_USER" ) ;
+        dbPassword = props.secret( "db.password", "DB_PASSWORD" ) ;
 
         ai = AIConfigs.load( AI_CONFIG ) ;
     }

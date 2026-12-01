@@ -2,27 +2,29 @@ package com.sandy.sconsole.nxr;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
-import java.awt.image.BufferedImage;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
 /**
  * Labels a question N (numeric), X (reasoning) or R (recall) locally, from
- * its image and the metadata the server has, by a pipeline of tiers: rules
- * on the metadata, OCR, a Maths gate and a trained model. When it can't
- * label a question with enough confidence it gives a null value, and a
- * human labels it. Specified in
- * {@code docs/feature-enhancements/2026-10-30/nxr-classifier/feature-design.md}.
+ * its transcription (the markdown the server stores) and the metadata the
+ * server has, by a pipeline of tiers: rules on the metadata, a Maths gate
+ * and a trained model, with Chemistry patterns around it. When it can't
+ * label a question with enough confidence it gives a null value, and the
+ * AI or a human labels it. Specified in
+ * {@code docs/feature-enhancements/2026-10-30/nxr-classifier/feature-design.md};
+ * the model file is version 2, read from transcriptions.
  * <p>
- * The text features mirror the trainer ({@code train.py} / {@code predict.py}
- * in the question bank's {@code supporting-artefacts/analysis/nxr-model/}),
- * and {@link #load} proves it with the model file's golden vectors.
+ * The text features mirror the trainer ({@code train.py} in the question
+ * bank's {@code supporting-artefacts/analysis/nxr-model-v2/}), and
+ * {@link #load} proves it with the model file's golden cases.
  * <p>
  * Standalone, like {@code TopicResolver}: the JDK and Jackson only, no
  * Lombok, no SLF4J and no project imports, so it can be copied into another
- * app unchanged. Thread-safe: one instance serves every thread, each call
- * running its own tesseract process.
+ * app unchanged. Thread-safe: one instance serves every thread.
  */
 public final class NXRClassifier {
 
@@ -32,48 +34,50 @@ public final class NXRClassifier {
     /** Most a golden case's probability may differ from the trainer's. */
     private static final double GOLDEN_TOLERANCE = 1e-6 ;
 
-    private final Rules       rules ;
-    private final Ocr         ocr ;
-    private final Features    features ;
-    private final LinearModel model ;
+    private final Rules        rules ;
+    private final Preprocessor pre ;
+    private final Features     features ;
+    private final LinearModel  model ;
+
+    /** The fewest characters of plain text the model reads. */
+    private final int minChars ;
 
     /** Null when the model file switches them off. */
     private final ChemistryPatterns chemistry ;
 
-    private NXRClassifier( Rules rules, Ocr ocr, Features features,
-                           LinearModel model, ChemistryPatterns chemistry ) {
+    private NXRClassifier( Rules rules, Preprocessor pre, Features features,
+                           LinearModel model, int minChars,
+                           ChemistryPatterns chemistry ) {
         this.rules     = rules ;
-        this.ocr       = ocr ;
+        this.pre       = pre ;
         this.features  = features ;
         this.model     = model ;
+        this.minChars  = minChars ;
         this.chemistry = chemistry ;
     }
 
     /**
-     * Load the model file and check that tesseract runs.
+     * Load the model file and check it against its golden cases.
      *
-     * @param modelFile    the trained model (JSON)
-     * @param tesseractBin the tesseract executable
+     * @param modelFile the trained model (JSON, version 2)
      * @throws NXRException if the model file is missing, unreadable, of an
-     *         unknown version or inconsistent, a golden case scores off the
-     *         trainer's probabilities or a Chemistry pattern golden case
-     *         matches otherwise, or tesseract is missing or fails on
-     *         its test image
+     *         unknown version or input, or inconsistent, or a golden case
+     *         parses or scores otherwise than the trainer, or a Chemistry
+     *         pattern golden case matches otherwise
      */
-    public static NXRClassifier load( Path modelFile, Path tesseractBin )
-            throws NXRException {
+    public static NXRClassifier load( Path modelFile ) throws NXRException {
 
         JsonNode          root     = ModelFile.read( modelFile ) ;
-        Normaliser        norm     = new Normaliser(
-                ModelFile.node( root, "tokeniser" ) ) ;
-        Features          features = new Features( root, norm ) ;
+        Preprocessor      pre      = new Preprocessor( root ) ;
+        Features          features = new Features( root, pre ) ;
         LinearModel       model    = new LinearModel( root, features.size() ) ;
         Rules             rules    = new Rules( root ) ;
         ChemistryPatterns chem     = rules.chemistryPatterns()
-                                     ? new ChemistryPatterns( root, norm )
+                                     ? new ChemistryPatterns( root, pre )
                                      : null ;
         NXRClassifier     c        = new NXRClassifier(
-                rules, new Ocr( root, tesseractBin ), features, model, chem ) ;
+                rules, pre, features, model,
+                (int) ModelFile.number( root, "minChars" ), chem ) ;
 
         c.checkGolden( ModelFile.node( root, "golden" ) ) ;
         if( chem != null ) {
@@ -82,13 +86,13 @@ public final class NXRClassifier {
             }
             chem.check( ModelFile.node( root, "chemistryPatternGolden" ) ) ;
         }
-        c.ocr.check() ;
         return c ;
     }
 
     /**
-     * Score each golden case (OCR text and metadata, with the trainer's
-     * probabilities) and fail on the first that drifts.
+     * Parse and score each golden case (a transcription and metadata, with
+     * the trainer's parts and probabilities) and fail on the first that
+     * drifts.
      */
     private void checkGolden( JsonNode golden ) throws NXRException {
 
@@ -98,11 +102,14 @@ public final class NXRClassifier {
         for( int i = 0 ; i < golden.size() ; i++ ) {
             JsonNode g     = golden.get( i ) ;
             JsonNode topic = g.get( "topicId" ) ;
-            double[] want  = ModelFile.doubles( ModelFile.node( g, "p" ),
-                                                "golden.p" ) ;
-            double[] got   = model.probabilities( features.vector(
-                    ModelFile.text( g, "text" ),
-                    ModelFile.text( g, "subject" ),
+            Parsed   q     = pre.parse( ModelFile.text( g, "content" ) ) ;
+
+            checkParsed( i, q, ModelFile.node( g, "parsed" ) ) ;
+
+            double[] want = ModelFile.doubles( ModelFile.node( g, "p" ),
+                                               "golden.p" ) ;
+            double[] got  = model.probabilities( features.vector(
+                    q, ModelFile.text( g, "subject" ),
                     ModelFile.text( g, "problemType" ),
                     topic == null || topic.isNull() ? null : topic.asInt() ) ) ;
 
@@ -123,28 +130,51 @@ public final class NXRClassifier {
         }
     }
 
+    /** Fail if golden case {@code i} parses otherwise than the trainer's. */
+    private static void checkParsed( int i, Parsed q, JsonNode want )
+            throws NXRException {
+
+        List<String> opts = new ArrayList<>() ;
+        for( JsonNode o : ModelFile.node( want, "options" ) ) {
+            opts.add( o.asText() ) ;
+        }
+        String field = !q.stem().equals( ModelFile.text( want, "stem" ) )
+                       ? "stem"
+                     : !q.options().equals( opts ) ? "options"
+                     : q.statements() != ModelFile.node( want, "statements" )
+                                                  .asInt()
+                       ? "statements"
+                     : !q.figure().equals( ModelFile.text( want, "figure" ) )
+                       ? "figure"
+                     : null ;
+        if( field != null ) {
+            throw new NXRException( "Golden case " + i + " parses its " +
+                                    field + " otherwise than the trainer" ) ;
+        }
+    }
+
     /**
-     * Label one question. Never throws for a bad image: a fault on the
-     * question gives a null value with the reason.
+     * Label one question. Never throws: a fault on the question gives a
+     * null value with the reason.
      *
-     * @param image       the question as one image, its parts stacked in
-     *        order; for an LCT question its own images only, not the shared
-     *        context passage
-     * @param subject     "P", "C" or "M"
-     * @param problemType SCA, MCA, ART, CMT, LCT, MMT, NVT or IVT
-     * @param topicId     the server's topic id; null if unknown
+     * @param transcription the question's transcription as the server stores
+     *        it (an LCT question's with its passage, which isn't read);
+     *        null if it has none
+     * @param subject       "P", "C" or "M"
+     * @param problemType   SCA, MCA, ART, CMT, LCT, MMT, NVT or IVT
+     * @param topicId       the server's topic id; null if unknown
      */
-    public NXRResult classify( BufferedImage image, String subject,
+    public NXRResult classify( String transcription, String subject,
                                String problemType, Integer topicId ) {
         try {
-            return tiers( image, subject, problemType, topicId ) ;
+            return tiers( transcription, subject, problemType, topicId ) ;
         }
         catch( Exception e ) {
             return none( 0, "failed: " + e, null ) ;
         }
     }
 
-    private NXRResult tiers( BufferedImage image, String subject,
+    private NXRResult tiers( String transcription, String subject,
                              String type, Integer topicId )
             throws NXRException {
 
@@ -158,23 +188,20 @@ public final class NXRClassifier {
                                   rule[1], null, rule[0] ) ;
         }
 
-        if( image == null ) return none( 0, "ocr failed: no image", null ) ;
-        Ocr.Text raw = ocr.read( image ) ;
-        if( raw.failure() != null ) {
-            return none( 0, "ocr failed: " + raw.failure(), null ) ;
-        }
+        if( transcription == null ) return none( 0, "no transcription", null ) ;
+        Parsed q    = pre.parse( transcription ) ;
+        String text = q.full() ;
 
-        String text = Normaliser.clean( raw.text() ) ;
-        if( text.length() < ocr.minChars() ) {
-            return none( 0, "ocr empty", text ) ;
+        if( text.codePointCount( 0, text.length() ) < minChars ) {
+            return none( 0, "text empty", text ) ;
         }
         if( subject.equals( "M" ) && rules.gatePasses( text ) ) {
             return new NXRResult( "N", 1.0, NXRResult.Method.GATE,
                                   Rules.MATHS_GATE, text, "N" ) ;
         }
 
-        double[] p = model.probabilities(
-                features.vector( raw.text(), subject, type, topicId ) ) ;
+        double[] p  = model.probabilities(
+                features.vector( q, subject, type, topicId ) ) ;
         double   pN = p[model.index( "N" )] ;
         String pmLabel = rules.noRecall( subject, pN ) ;
         if( pmLabel != null ) {
@@ -184,19 +211,19 @@ public final class NXRClassifier {
         }
 
         boolean chem = chemistry != null && subject.equals( "C" ) ;
-        if( chem ) chemistry.boost( text, p, model.index( "N" ) ) ;
+        if( chem ) chemistry.boost( q, p, model.index( "N" ) ) ;
 
         int    best      = argmax( p ) ;
         String label     = model.label( best ) ;
         double threshold = model.threshold( subject, type,
                                             features.trained( type ), label ) ;
         if( p[best] < threshold && chem ) {
-            String[] cp = chemistry.match( text ) ;
+            String[] cp = chemistry.match( q ) ;
             if( cp != null ) {
                 return new NXRResult( cp[0], 1.0, NXRResult.Method.RULE,
                                       cp[1], text, cp[0] ) ;
             }
-            if( chemistry.scenario( text, p[model.index( "N" )],
+            if( chemistry.scenario( q, p[model.index( "N" )],
                                     p[model.index( "R" )] ) ) {
                 return new NXRResult( "X", 1.0, NXRResult.Method.RULE,
                                       ChemistryPatterns.SCENARIO_X, text,
@@ -204,7 +231,7 @@ public final class NXRClassifier {
             }
         }
         if( p[best] >= threshold && chem && label.equals( "R" )
-            && chemistry.compare( text ) ) {
+            && chemistry.compare( q ) ) {
             // a comparison is reasoning, however sure the model is of recall
             return new NXRResult( "X", 1.0, NXRResult.Method.RULE,
                                   ChemistryPatterns.COMPARE_X, text, "X" ) ;
@@ -228,8 +255,8 @@ public final class NXRClassifier {
     }
 
     private static NXRResult none( double confidence, String reason,
-                                   String ocrText ) {
+                                   String text ) {
         return new NXRResult( null, confidence, NXRResult.Method.NONE,
-                              reason, ocrText, null ) ;
+                              reason, text, null ) ;
     }
 }

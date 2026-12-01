@@ -81,10 +81,22 @@ final class NXRTableModel extends AbstractTableModel
         Row( NXRItem item ) {
             this.item             = item ;
             this.question         = item.question() ;
-            this.status           = item.hasImages() ? NXRStatus.PENDING
-                                                     : NXRStatus.NO_IMAGES ;
-            this.message          = item.problem() ;
+            this.status           = item.isTranscribed()
+                                    ? NXRStatus.PENDING
+                                    : NXRStatus.NOT_TRANSCRIBED ;
+            this.message          = problems( item ) ;
             this.classifiedStatus = status ;
+        }
+
+        /** Why the question has no transcription or images; null if none. */
+        private static String problems( NXRItem item ) {
+
+            String tx = item.untranscribed() == null ? null
+                      : "Not transcribed: " + item.untranscribed() ;
+            String im = item.problem() ;
+
+            if( tx == null ) return im ;
+            return im == null ? tx : tx + " · " + im ;
         }
 
         /**
@@ -111,8 +123,9 @@ final class NXRTableModel extends AbstractTableModel
         }
 
         /**
-         * True if it may be sent to the AI: the classifier gave no label,
-         * the user chose none, and it isn't with the AI or being saved.
+         * True if it may be sent to the AI: its images are there (the AI
+         * is shown them), the classifier gave no label, the user chose
+         * none, and it isn't with the AI or being saved.
          */
         boolean isAskable() {
             return item.hasImages() && suggested == null && chosen == null

@@ -10,7 +10,10 @@ import java.nio.file.Path;
 final class ModelFile {
 
     /** The model file version this class reads. */
-    static final int VERSION = 1 ;
+    static final int VERSION = 2 ;
+
+    /** The text the model reads, as the model file's {@code input} names it. */
+    static final String INPUT = "transcription" ;
 
     private ModelFile() {}
 
@@ -34,6 +37,11 @@ final class ModelFile {
             throw new NXRException( "The model file " + file + " is of " +
                                     "version " + version + ", not " +
                                     VERSION ) ;
+        }
+        if( !INPUT.equals( root.path( "input" ).asText() ) ) {
+            throw new NXRException( "The model file " + file + " reads '" +
+                                    root.path( "input" ).asText() +
+                                    "', not " + INPUT + "s" ) ;
         }
         return root ;
     }

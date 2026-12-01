@@ -105,29 +105,13 @@ public final class TaggerConfig {
         usageLogFile       = props.workspacePath( "usage.log.file" ) ;
         requestHistoryFile = props.workspacePath( "request.history.file" ) ;
 
-        dbHost     = secret( props, "db.host", "DB_HOST" ) ;
+        dbHost     = props.secret( "db.host", "DB_HOST" ) ;
         dbPort     = props.wholeNumber( "db.port", 1, 65535 ) ;
         dbName     = props.str( "db.name" ) ;
-        dbUser     = secret( props, "db.user", "DB_USER" ) ;
-        dbPassword = secret( props, "db.password", "DB_PASSWORD" ) ;
+        dbUser     = props.secret( "db.user", "DB_USER" ) ;
+        dbPassword = props.secret( "db.password", "DB_PASSWORD" ) ;
 
         ai = AIConfigs.load( AI_CONFIG ) ;
-    }
-
-    /**
-     * The system property {@code key}, else the environment variable
-     * {@code env}: kept out of the properties file, which is in git.
-     */
-    private static String secret( ConfigProperties props, String key,
-                                  String env ) {
-
-        String v = System.getProperty( key ) ;
-        if( v == null || v.isBlank() ) v = System.getenv( env ) ;
-        if( v == null || v.isBlank() ) {
-            throw props.invalid( key, "set " + env + " in the environment " +
-                                      "(or -D" + key + ")" ) ;
-        }
-        return v ;
     }
 
     /**

@@ -25,7 +25,7 @@ import com.sandy.sconsole.qimgtools.apps.tagger.regression.TopicFiles;
 import com.sandy.sconsole.qimgtools.apps.tagger.server.RefreshItem;
 import com.sandy.sconsole.qimgtools.apps.tagger.server.RefreshResult;
 import com.sandy.sconsole.qimgtools.apps.tagger.server.TaggerServerClient;
-import com.sandy.sconsole.qimgtools.apps.tagger.text.TranscriptionStore;
+import com.sandy.sconsole.qimgtools.core.db.TranscriptionStore;
 import com.sandy.sconsole.qimgtools.apps.tagger.ui.TaggerFrame;
 import com.sandy.sconsole.qimgtools.apps.tagger.ui.TaggerFrame.Loaded;
 import com.sandy.sconsole.qimgtools.apps.tagger.ui.TaggerFrame.SaveItem;
@@ -586,7 +586,7 @@ public class QTagger implements TaggerFrame.Controller {
             QTask                   task = l.task() != null ? l.task()
                                                             : noImages( q ) ;
             String                  text = texts.get( q.getId() ) ;
-            String                  why  = untranscribed( q, text ) ;
+            String                  why  = TranscriptionStore.missing( q, text ) ;
 
             items.add( new TagItem( q, task, l.problem(),
                                     why == null ? text : null, why,
@@ -594,25 +594,6 @@ public class QTagger implements TaggerFrame.Controller {
                                                        List.of() ) ) ) ;
         }
         return items ;
-    }
-
-    /**
-     * Why {@code q}, whose local transcription is {@code text}, is not to be
-     * tagged; null if it is. The server's flag rules: a question awaiting
-     * transcription is never tagged, even with an older one stored locally.
-     */
-    private static String untranscribed( ServerQuestion q, String text ) {
-
-        if( Boolean.TRUE.equals( q.getXcriptionNeeded() ) ) {
-            return "awaits transcription" ;
-        }
-        if( text == null ) {
-            return Boolean.FALSE.equals( q.getXcriptionNeeded() )
-                   ? "no transcription in the local database, though the " +
-                     "server has one: sync the database"
-                   : "no transcription in the local database" ;
-        }
-        return null ;
     }
 
     /**

@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 /**
  * The tiers before the model: the rules on the metadata alone (spec §4.1),
  * each switched on or off in the model file's {@code rules}, and the Maths
- * gate on the OCR text (§4.3). Also the Physics/Maths rule on the model's
+ * gate on the question's text (§4.3). Also the Physics/Maths rule on the model's
  * scores (§4.5) and the switch of the Chemistry patterns (§4.6).
  */
 final class Rules {
@@ -26,7 +26,7 @@ final class Rules {
     /** The p(N) at which a Physics or Maths question is N rather than X. */
     private final double pmNMin ;
 
-    /** Matched against the cleaned text; no match means N. */
+    /** Matched against the plain text; no match means N. */
     private final Pattern mathsFlag ;
 
     Rules( JsonNode model ) throws NXRException {
@@ -48,7 +48,8 @@ final class Rules {
         chemPatterns    = rules.path( CHEM_PATTERNS ).asBoolean( false ) ;
         pmNMin          = pmNoRecall
                           ? ModelFile.number( model, "physicsMathsNMin" ) : 0 ;
-        mathsFlag       = Normaliser.pattern( model, "mathsFlagKeywords" ) ;
+        mathsFlag       = Preprocessor.pattern( model, "mathsFlagKeywords",
+                                                0 ) ;
     }
 
     /**
@@ -68,7 +69,7 @@ final class Rules {
     }
 
     /**
-     * True if the Maths gate labels the question N: the cleaned
+     * True if the Maths gate labels the question N: the plain
      * {@code text} has none of the flag keywords.
      */
     boolean gatePasses( String text ) {

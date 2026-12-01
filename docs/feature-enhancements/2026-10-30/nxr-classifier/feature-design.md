@@ -6,6 +6,7 @@
 | Builds on | The 2024–26 JEE Main question-type analysis (`question-bank/supporting-artefacts/analysis/question-type-2026/`, `question-type-2024-25/`) |
 | Server | SConsoleNxt NXR endpoints (`/NXR/Pending`, `/NXR`, `/NXR/{questionId}/{nxrValue}`), implemented |
 | Status | Rev 6, 2026-10-30: implemented; Physics/Maths never R (§4.5), Chemistry rules (§4.6) |
+| Superseded in part | 2026-11-26: model version 2 reads the question's transcription (`question_xcription.content`) instead of tesseract OCR of its image. The OCR tier and its settings are gone; the text step is the trainer's `parse` / `plain` (`question-bank/supporting-artefacts/analysis/nxr-model-v2/train.py`). The other tiers stand as written. See CLAUDE.md, *NXR classifier*. |
 
 Every question in the bank (~40k images) gets an NXR label, so that mocks
 can match the mix of the real exam and so be time-representative. Sending

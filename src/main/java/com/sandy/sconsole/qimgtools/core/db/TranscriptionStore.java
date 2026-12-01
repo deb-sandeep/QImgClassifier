@@ -1,4 +1,6 @@
-package com.sandy.sconsole.qimgtools.apps.tagger.text;
+package com.sandy.sconsole.qimgtools.core.db;
+
+import com.sandy.sconsole.qimgtools.core.server.ServerQuestion;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -15,8 +17,9 @@ import java.util.Properties;
 
 /**
  * Reads questions' transcriptions from the local {@code sconsolenxt} database
- * ({@code question_xcription}), the text the regression models were trained
- * on and the LLM is shown. The database is the owner's copy, kept in sync
+ * ({@code question_xcription}): the text the tagger's regression models and
+ * the NXR classifier's model were trained on, and the tagger's LLM is
+ * shown. The database is the owner's copy, kept in sync
  * with production; this only reads it. {@code content} is returned exactly as
  * stored: an LCT question's already holds its passage, then the question
  * marker, then its own part. A question with no row has no transcription
@@ -73,6 +76,26 @@ public final class TranscriptionStore {
         log.debug( "Read {} transcriptions for {} questions", found.size(),
                    all.size() ) ;
         return found ;
+    }
+
+    /**
+     * Why {@code q}, whose local transcription is {@code text}, has none to
+     * read; null if it has one. The server's flag rules: a question
+     * awaiting transcription has none, even with an older one stored
+     * locally.
+     */
+    public static String missing( ServerQuestion q, String text ) {
+
+        if( Boolean.TRUE.equals( q.getXcriptionNeeded() ) ) {
+            return "awaits transcription" ;
+        }
+        if( text == null ) {
+            return Boolean.FALSE.equals( q.getXcriptionNeeded() )
+                   ? "no transcription in the local database, though the " +
+                     "server has one: sync the database"
+                   : "no transcription in the local database" ;
+        }
+        return null ;
     }
 
     private static void read( Connection c, List<Integer> ids,

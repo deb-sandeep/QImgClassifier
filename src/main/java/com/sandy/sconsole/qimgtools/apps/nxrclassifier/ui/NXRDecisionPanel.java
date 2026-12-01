@@ -167,9 +167,10 @@ final class NXRDecisionPanel extends JPanel {
     private static String classifierText( Row row ) {
 
         return switch( row.classifiedStatus ) {
-            case PENDING -> "not run yet" ;
-            case FAILED  -> "failed" ;
-            default      -> row.classifierText() ;
+            case PENDING         -> "not run yet" ;
+            case FAILED          -> "failed" ;
+            case NOT_TRANSCRIBED -> "not transcribed" ;
+            default              -> row.classifierText() ;
         } ;
     }
 

@@ -14,7 +14,7 @@
   "parent" : "classpath:/common/ai-model-config.json",
 
   "roots" : {
-    "nxr" : [ "qwen" ]
+    "nxr" : [ "qwen", "nemotron:free" ]
   },
 
   "models" : {

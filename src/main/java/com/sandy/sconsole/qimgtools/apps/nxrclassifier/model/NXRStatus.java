@@ -23,10 +23,14 @@ public enum NXRStatus {
     /** An AI model gave the label the classifier didn't; saved as it is. */
     AI_LABELLED( "AI labelled" ),
 
-    /** The question's images are not in the question bank. */
-    NO_IMAGES( "No local images" ),
+    /**
+     * The question has no transcription in the local database, or the
+     * server flags it as awaiting one: the classifier can't read it, and
+     * it isn't sent to the AI. The user may still label it.
+     */
+    NOT_TRANSCRIBED( "Not transcribed" ),
 
-    /** The image could not be read, or the classifier failed on it. */
+    /** The classifier failed on it. */
     FAILED( "Failed" ),
 
     /** The user chose the label; not sent to the server yet. */
