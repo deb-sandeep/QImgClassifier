@@ -8,7 +8,6 @@ import com.sandy.sconsole.qimgtools.core.model.AIAgent;
 import com.sandy.sconsole.qimgtools.core.model.AttemptRequest;
 import com.sandy.sconsole.qimgtools.core.model.AttemptTranscript;
 import com.sandy.sconsole.qimgtools.core.model.QTask;
-import com.sandy.sconsole.qimgtools.core.model.Subject;
 import com.sandy.sconsole.qimgtools.core.scheduler.AttemptListener;
 import com.sandy.sconsole.qimgtools.core.scheduler.TaskOutcomes;
 import com.sandy.sconsole.qimgtools.core.workspace.TranscriptStore;
@@ -24,10 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The transcriber's {@link TaskOutcomes}: every job starts on the
- * {@link #TRANSCRIBE} root (Qwen); a Physics or Maths question may also
- * start on {@link #PHY_MATHS} (Inkling), which, binding late, takes one only
- * when its slot is free, so none waits behind it; a re-send is routed by
- * the caller to
+ * {@link #TRANSCRIBE} root (Qwen); a re-send is routed by the caller to
  * {@link #ESCALATE} or {@link #RECHECK}. A transcription that passed the
  * gate is taken as it is: after calibration C doesn't route, unless
  * {@code gate.route.on.c} is set, when a Qwen reply with C above
@@ -41,12 +37,6 @@ public class TranscriberOutcomes implements TaskOutcomes<Transcription> {
 
     /** Qwen: every job starts here. */
     public static final String TRANSCRIBE = "transcribe" ;
-
-    /**
-     * Inkling: a Physics / Maths question (not a passage) it takes when its
-     * slot is free.
-     */
-    public static final String PHY_MATHS = "phy-maths" ;
 
     /** The free Nemotron: a re-sent Qwen transcription, a second opinion. */
     public static final String ESCALATE = "escalate" ;
@@ -65,7 +55,6 @@ public class TranscriberOutcomes implements TaskOutcomes<Transcription> {
     private final boolean             routeOnC ;
     private final int                 cMax ;
     private final Set<String>         shared ;
-    private final boolean             phyMaths ;
 
     /** The job each task sent is, by task. */
     private final Map<QTask,TranscriptionJob> jobs = new ConcurrentHashMap<>() ;
@@ -86,17 +75,14 @@ public class TranscriberOutcomes implements TaskOutcomes<Transcription> {
      * @param routeOnC true to escalate a Qwen reply with C above
      *        {@code cMax}
      * @param shared   the models besides Qwen which share its work (the
-     *        other models of the {@link #TRANSCRIBE} root and those of
-     *        {@link #PHY_MATHS}), by id and by the id sent to the gateway: a
+     *        other models of the {@link #TRANSCRIBE} root), by id: a
      *        question one takes without Qwen having tried it is
      *        {@link Kind#SHARED}
-     * @param phyMaths true if the {@link #PHY_MATHS} root is usable, so
-     *        Physics / Maths questions may start there too
      */
     public TranscriberOutcomes( TranscriberListener listener,
                                 TranscriptStore transcripts, UsageLog usageLog,
                                 boolean routeOnC, int cMax,
-                                Set<String> shared, boolean phyMaths ) {
+                                Set<String> shared ) {
 
         this.listener    = listener ;
         this.transcripts = transcripts ;
@@ -104,7 +90,6 @@ public class TranscriberOutcomes implements TaskOutcomes<Transcription> {
         this.routeOnC    = routeOnC ;
         this.cMax        = cMax ;
         this.shared      = Set.copyOf( shared ) ;
-        this.phyMaths    = phyMaths ;
     }
 
     /**
@@ -132,26 +117,10 @@ public class TranscriberOutcomes implements TaskOutcomes<Transcription> {
         notes.put( task, note ) ;
     }
 
-    /**
-     * {@link #TRANSCRIBE}, and for a Physics or Maths question (not a
-     * passage: its group's questions wait for it) neither chosen nor
-     * re-sent, {@link #PHY_MATHS} too. The hub binds a job when a slot
-     * frees, so Inkling, slow and with one slot, takes the next question
-     * only once it is done with the last: none queues behind it.
-     */
+    /** {@link #TRANSCRIBE}: every job starts on Qwen's root. */
     @Override
     public List<String> roots( QTask task ) {
-
-        TranscriptionJob job     = jobs.get( task ) ;
-        Subject          subject = task.getSubject() ;
-        boolean          inkling = phyMaths && job != null && !job.resent()
-                                   && !chosen.contains( task )
-                                   && job.kind() != TranscriptionJob.Kind.PASSAGE
-                                   && ( subject == Subject.PHYSICS
-                                        || subject == Subject.MATHS ) ;
-
-        return inkling ? List.of( TRANSCRIBE, PHY_MATHS )
-                       : List.of( TRANSCRIBE ) ;
+        return List.of( TRANSCRIBE ) ;
     }
 
     @Override
@@ -211,7 +180,7 @@ public class TranscriberOutcomes implements TaskOutcomes<Transcription> {
 
     /**
      * How the job's transcription by {@code model} came about: a re-send;
-     * Qwen's; a sharing model's (Inkling's, or Nemotron's) taken before
+     * Qwen's; a sharing model's (Nemotron's) taken before
      * Qwen tried; Nemotron's after Qwen's reply failed or was escalated; or
      * Nemotron's standing in while Qwen was down or held back.
      */

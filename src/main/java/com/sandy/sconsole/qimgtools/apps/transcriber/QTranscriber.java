@@ -168,8 +168,7 @@ public class QTranscriber implements TranscriberFrame.Controller,
                 this, transcripts,
                 new UsageLog( config.getUsageLogFile() ),
                 config.isGateRouteOnC(), config.getGateCMax(),
-                sharingModels( config.getAi() ),
-                config.getAi().isRootUsable( TranscriberOutcomes.PHY_MATHS ) ) ;
+                sharedModels( config.getAi() ) ) ;
         this.prompter    = new TranscriptionPrompter(
                 prompt, outcomes::job, config.getGateMargin(),
                 outcomes::note ) ;
@@ -202,11 +201,6 @@ public class QTranscriber implements TranscriberFrame.Controller,
             log.warn( "{}: root '{}' has no usable model - a faulty " +
                       "Nemotron transcription can't be re-sent",
                       ai.appLocation(), TranscriberOutcomes.RECHECK ) ;
-        }
-        if( !ai.isRootUsable( TranscriberOutcomes.PHY_MATHS ) ) {
-            log.warn( "{}: root '{}' has no usable model - Qwen takes " +
-                      "every Physics and Maths question", ai.appLocation(),
-                      TranscriberOutcomes.PHY_MATHS ) ;
         }
 
         try {
@@ -762,7 +756,7 @@ public class QTranscriber implements TranscriberFrame.Controller,
 
     /**
      * The root a transcription by {@code model} found faulty goes to:
-     * Qwen's and Inkling's to Nemotron ({@code escalate}), Nemotron's to
+     * Qwen's to Nemotron ({@code escalate}), Nemotron's to
      * GLM ({@code recheck}); null for GLM's, or with no usable root left.
      */
     @Override
@@ -770,8 +764,7 @@ public class QTranscriber implements TranscriberFrame.Controller,
 
         AIConfig ai    = config.getAi() ;
         boolean  local = inRoot( TranscriberOutcomes.TRANSCRIBE, model )
-                         && isOllama( model )
-                         || inRoot( TranscriberOutcomes.PHY_MATHS, model ) ;
+                         && isOllama( model ) ;
         String   root  = local
                          ? TranscriberOutcomes.ESCALATE
                         : inRoot( TranscriberOutcomes.RECHECK, model )
@@ -1279,23 +1272,6 @@ public class QTranscriber implements TranscriberFrame.Controller,
             }
         }
         return null ;
-    }
-
-    /**
-     * The models that share Qwen's work, as {@link TranscriberOutcomes}
-     * takes them: {@link #sharedModels}, and those of the {@code phy-maths}
-     * root, each by id and by the id sent to the gateway.
-     */
-    private static Set<String> sharingModels( AIConfig ai ) {
-
-        Set<String> ids = new HashSet<>( sharedModels( ai ) ) ;
-        if( ai.roots().containsKey( TranscriberOutcomes.PHY_MATHS ) ) {
-            ai.root( TranscriberOutcomes.PHY_MATHS ).forEach( m -> {
-                ids.add( m.id() ) ;
-                ids.add( m.modelId() ) ;
-            } ) ;
-        }
-        return ids ;
     }
 
     /**

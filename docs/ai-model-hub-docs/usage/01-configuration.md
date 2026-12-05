@@ -114,14 +114,14 @@ the model (`ModelInfo.id()`); the gateway is sent `ModelInfo.modelId()`.
 Give each copy its own entry, named apart, with the same `modelId`:
 
 ```json
-"inkling-2-mini:26b-a5b" : {
+"qwen3.8:27b-q8_0" : {
   "enabled" : true,
   "gateway" : "ollama-studio"
 },
-"inkling-2-mini:26b-a5b@149" : {
+"qwen3.8:27b-q8_0@lab" : {
   "enabled" : true,
-  "modelId" : "inkling-2-mini:26b-a5b",
-  "gateway" : "ollama-149"
+  "modelId" : "qwen3.8:27b-q8_0",
+  "gateway" : "ollama-lab"
 }
 ```
 
