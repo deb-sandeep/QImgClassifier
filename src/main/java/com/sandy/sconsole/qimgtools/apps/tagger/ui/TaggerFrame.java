@@ -98,8 +98,10 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -517,6 +519,10 @@ public class TaggerFrame extends JFrame
     private final Action clearAction = action( "Clear decisions…",
             ToolIcon.CLEAR, null, "Forget the unsaved decisions; the " +
             "LLM's replies stay", this::clearAll ) ;
+    private final Action moveAllSuggestedAction = action(
+            "Move all to suggested topics…", null, null, "Move every " +
+            "question the LLM would move to another topic there",
+            this::moveAllSuggested ) ;
     private final Action selectAllAction = action( "Select all shown rows",
             null, shortcut( KeyEvent.VK_A ), null, this::selectAllRows ) ;
 
@@ -830,6 +836,8 @@ public class TaggerFrame extends JFrame
         decisions.add( saveAction ) ;
         decisions.add( loadAfter ) ;
         decisions.add( clearAction ) ;
+        decisions.addSeparator() ;
+        decisions.add( moveAllSuggestedAction ) ;
         refreshOnOpen( decisions ) ;
 
         JMenu     view         = new JMenu( "View" ) ;
@@ -1086,14 +1094,17 @@ public class TaggerFrame extends JFrame
         menu.add( clear ) ;
 
         JMenuItem suggested = new JMenuItem() ;
+        JMenuItem moveAll   = new JMenuItem() ;
         JMenu     move      = new JMenu( "Change topic" ) ;
         JMenuItem delete    = new JMenuItem( "Delete question…" ) ;
 
         suggested.addActionListener( e -> moveAsSuggested() ) ;
+        moveAll.addActionListener( e -> moveToSuggested( selectedRows() ) ) ;
         delete.setForeground( Color.RED ) ;
         delete.addActionListener( e -> deleteSelected() ) ;
         menu.addSeparator() ;
         menu.add( suggested ) ;
+        menu.add( moveAll ) ;
         menu.add( move ) ;
         menu.add( delete ) ;
 
@@ -1127,6 +1138,7 @@ public class TaggerFrame extends JFrame
                 clear.setEnabled( clearable > 0 ) ;
                 fillChangeTopic( move ) ;
                 fillSuggested( suggested ) ;
+                fillMoveSelected( moveAll ) ;
                 delete.setEnabled( canMoveOrDelete() ) ;
                 menu.show( table, e.getX(), e.getY() ) ;
             }
@@ -1193,19 +1205,142 @@ public class TaggerFrame extends JFrame
     }
 
     /**
+     * The "Move N questions to their suggested topics" item: for several
+     * selected rows, every one of them movable as the LLM suggests, else
+     * hidden.
+     */
+    private void fillMoveSelected( JMenuItem moveAll ) {
+
+        List<Row> sel = selectedRows() ;
+        boolean   all = sel.size() > 1
+                        && sel.stream().allMatch( this::isMovable ) ;
+
+        moveAll.setVisible( all ) ;
+        if( all ) {
+            moveAll.setText( "Move " + plural( sel.size(), "question" ) +
+                             " to their suggested topics" ) ;
+        }
+    }
+
+    /**
      * The topic the selected row's LLM reply would move it to, if one row is
      * selected and the topic is one of the syllabus'; null otherwise.
      */
     private Topic suggestedTopic() {
 
         List<Row> sel = selectedRows() ;
-        if( controller == null || sel.size() != 1 ) return null ;
+        return sel.size() != 1 ? null : suggestedTopic( sel.get( 0 ) ) ;
+    }
 
-        TagReply.OtherTopic o = sel.get( 0 ).suggestedTopic() ;
-        if( o == null ) return null ;
+    /**
+     * The topic {@code row}'s LLM reply would move it to, if it is one of
+     * the syllabus'; null otherwise.
+     */
+    private Topic suggestedTopic( Row row ) {
+
+        TagReply.OtherTopic o = row.suggestedTopic() ;
+        if( controller == null || o == null ) return null ;
         return controller.otherTopics().stream()
                          .filter( t -> t.getId() == o.topicId() )
                          .findFirst().orElse( null ) ;
+    }
+
+    /**
+     * True if {@code row} is <i>Move suggested</i> to a topic of the
+     * syllabus and can be moved now.
+     */
+    private boolean isMovable( Row row ) {
+        return row.status == TaggerStatus.MOVE_SUGGESTED
+               && suggestedTopic( row ) != null && canMoveOrDelete( row ) ;
+    }
+
+    /** Move every movable <i>Move suggested</i> row, once confirmed. */
+    private void moveAllSuggested() {
+
+        List<Row> rows = model.rows().stream()
+                              .filter( this::isMovable )
+                              .sorted( Comparator.comparingInt(
+                                       this::viewOrder ) )
+                              .toList() ;
+        if( rows.isEmpty() ) return ;
+
+        int answer = JOptionPane.showConfirmDialog( this,
+                "Move " + plural( rows.size(), "question" ) + " to the " +
+                "topics the LLM suggested for them?\n\nEach leaves this " +
+                "topic on the server, and the table.",
+                "Move to suggested topics", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.QUESTION_MESSAGE ) ;
+        if( answer == JOptionPane.OK_OPTION ) moveToSuggested( rows ) ;
+    }
+
+    /**
+     * Move each of {@code rows} still movable to its suggested topic, one
+     * request after another off the EDT, and report those that failed in
+     * one dialog at the end.
+     */
+    private void moveToSuggested( List<Row> rows ) {
+
+        Deque<Row>   queue  = new ArrayDeque<>() ;
+        List<String> failed = new ArrayList<>() ;
+
+        for( Row row : rows ) {
+            if( !isMovable( row ) ) continue ;
+            removing.add( row ) ;
+            row.message = "Waiting to move to " +
+                          suggestedTopic( row ).getId() + "…" ;
+            rowChanged( row ) ;
+            queue.add( row ) ;
+        }
+        updateControls() ;
+        moveNext( queue, failed ) ;
+    }
+
+    /** Move the head of {@code queue}, then the rest, as above. */
+    private void moveNext( Deque<Row> queue, List<String> failed ) {
+
+        Row row = queue.poll() ;
+        if( row == null ) {
+            updateControls() ;
+            if( !failed.isEmpty() ) {
+                JOptionPane.showMessageDialog( this,
+                        "Could not move " + plural( failed.size(),
+                        "question" ) + ":\n" + String.join( "\n", failed ),
+                        "Move to suggested topics",
+                        JOptionPane.ERROR_MESSAGE ) ;
+            }
+            return ;
+        }
+
+        // A Load or a scope change replaced the rows meanwhile.
+        Topic topic = model.indexOf( row ) < 0 ? null : suggestedTopic( row ) ;
+        if( topic == null ) {
+            removing.remove( row ) ;
+            moveNext( queue, failed ) ;
+            return ;
+        }
+        row.message = "Moving to " + topic.getId() + " - " +
+                      topic.getTopicName() + "…" ;
+        rowChanged( row ) ;
+        background( () -> {
+                        controller.changeTopic( row.item, topic ) ;
+                        return null ;
+                    },
+                    r -> {
+                        removeRow( row ) ;
+                        moveNext( queue, failed ) ;
+                    },
+                    e -> {
+                        log.error( "Could not move {} to topic {}: {}",
+                                   row.questionLabel(), topic.getId(),
+                                   e.getMessage(), e ) ;
+                        removing.remove( row ) ;
+                        row.message = "Topic not changed: " +
+                                      e.getMessage() ;
+                        rowChanged( row ) ;
+                        failed.add( row.questionLabel() + " → " +
+                                    topic.getId() + ": " + e.getMessage() ) ;
+                        moveNext( queue, failed ) ;
+                    } ) ;
     }
 
     /** Accept the LLM's suggestion: move the selected row's question. */
@@ -1222,10 +1357,16 @@ public class TaggerFrame extends JFrame
     private boolean canMoveOrDelete() {
 
         List<Row> sel = selectedRows() ;
-        if( controller == null || sel.size() != 1 ) return false ;
+        return sel.size() == 1 && canMoveOrDelete( sel.get( 0 ) ) ;
+    }
 
-        Row row = sel.get( 0 ) ;
-        return !removing.contains( row )
+    /**
+     * True if {@code row} can be moved to another topic or deleted: read,
+     * with nothing asked of the LLM or the server for it.
+     */
+    private boolean canMoveOrDelete( Row row ) {
+        return controller != null
+               && !removing.contains( row )
                && row.llm == TagTableModel.Llm.IDLE
                && row.status != TaggerStatus.READING
                && row.status != TaggerStatus.SAVING ;
@@ -2539,6 +2680,8 @@ public class TaggerFrame extends JFrame
         // Its icon is red while enabled, i.e. while decisions wait.
         saveAction.setEnabled( savable && controller != null ) ;
         clearAction.setEnabled( model.count( TaggerFrame::isClearable ) > 0 ) ;
+        moveAllSuggestedAction.setEnabled( !loading && !scoping
+                && model.count( this::isMovable ) > 0 ) ;
         requeueFailedAction.setEnabled( canSend()
                 && model.count( TaggerFrame::canRequeue ) > 0 ) ;
         if( saving ) Spinner.spin( table ) ;
